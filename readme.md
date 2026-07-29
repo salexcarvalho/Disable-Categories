@@ -1,7 +1,7 @@
 # Disable Categories
 
 **Version:** 1.0  
-**Author:** Seu Nome ou Nome da Empresa
+**Author:** Sergio Alexandre de Carvalho
 
 ## Description
 
