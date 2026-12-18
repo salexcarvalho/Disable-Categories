@@ -1,4 +1,4 @@
-/* Função que desabilita categorias selecionadas em massa por meio de uma requisição AJAX. por dois segundos */
+/* Desabilita categorias selecionadas em massa por meio de uma requisição AJAX. */
 (function ($) {
     $(document).on('click', '#bulk_edit', function () {
         const taxonomy = $('select[name="taxonomy"]').val();
@@ -6,7 +6,7 @@
 
         if (taxonomy === 'category' && bulkDisableChecked) {
             const termIDs = [];
-            $('input[name="bulk_edit"]:checked').each(function () {
+            $('input[name="delete_tags[]"]:checked').each(function () {
                 termIDs.push($(this).val());
             });
 
@@ -15,6 +15,7 @@
                 type: 'POST',
                 data: {
                     action: 'bulk_edit_disable_categories',
+                    nonce: DisableCategories.nonce,
                     term_ids: termIDs,
                     disable: 1,
                 },

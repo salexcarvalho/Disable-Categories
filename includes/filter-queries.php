@@ -1,88 +1,101 @@
 <?php
+/**
+ * Filtros que ocultam categorias desabilitadas.
+ *
+ * @package Disable_Categories
+ */
 
-/* Exclui categorias desabilitadas dos resultados de busca no frontend. */
-add_action('pre_get_posts', function ($query) {
-    if ($query->is_search() && !is_admin() && $query->is_main_query()) {
-        $disabled_categories = get_terms([
-            'taxonomy' => 'category',
-            'meta_query' => [
-                [
-                    'key' => 'disable_category',
-                    'value' => '1',
-                    'compare' => '='
-                ]
-            ],
-            'fields' => 'ids'
-        ]);
-
-        if (!empty($disabled_categories)) {
-            $query->set('category__not_in', $disabled_categories);
-        }
-    }
-});
-
-/* Filtra categorias desabilitadas para não aparecerem em dropdowns no admin. */
-add_filter('get_terms', 'filter_disabled_categories_in_dropdown', 10, 3);
-function filter_disabled_categories_in_dropdown($terms, $taxonomy, $args) {
-    if (is_admin() && is_array($terms) && isset($taxonomy) && $taxonomy === 'category') {
-        foreach ($terms as $key => $term) {
-            if (is_object($term) && isset($term->term_id)) {
-                $is_disabled = get_term_meta($term->term_id, 'disable_category', true);
-                if ($is_disabled) {
-                    unset($terms[$key]);
-                }
-            }
-        }
-    }
-    return $terms;
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
 }
 
-/* Exclui categorias desabilitadas da API REST, especialmente para a interface do Gutenberg. */
-add_filter('rest_prepare_category', 'exclude_disabled_categories_from_gutenberg', 10, 3);
-function exclude_disabled_categories_from_gutenberg($response, $item, $request) {
-    if (strpos($request->get_route(), '/wp/v2/categories') !== false) {
-        $is_disabled = get_term_meta($item->term_id, 'disable_category', true);
-        if ($is_disabled) {
-            return new WP_REST_Response(null, 204);
-        }
-    }
-    return $response;
+/**
+ * Retorna os IDs das categorias desabilitadas.
+ *
+ * @return int[]
+ */
+function disable_categories_get_disabled_ids() {
+	$ids = get_terms(
+		array(
+			'taxonomy'   => 'category',
+			'hide_empty' => false,
+			'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				array(
+					'key'     => 'disable_category',
+					'value'   => '1',
+					'compare' => '=',
+				),
+			),
+			'fields'     => 'ids',
+		)
+	);
+
+	return is_array( $ids ) ? array_map( 'intval', $ids ) : array();
 }
 
-/* Exclui categorias desabilitadas das queries principais no frontend. */
-add_action('pre_get_posts', function ($query) {
-    if (!is_admin() && $query->is_main_query()) {
-        $disabled_categories = get_terms([
-            'taxonomy' => 'category',
-            'meta_query' => [
-                [
-                    'key' => 'disable_category',
-                    'value' => '1',
-                    'compare' => '='
-                ]
-            ],
-            'fields' => 'ids'
-        ]);
+/**
+ * Exclui categorias desabilitadas das queries principais no frontend (inclui buscas).
+ *
+ * @param WP_Query $query Query em execução.
+ */
+function disable_categories_exclude_from_main_query( $query ) {
+	if ( is_admin() || ! $query->is_main_query() ) {
+		return;
+	}
 
-        if (!empty($disabled_categories)) {
-            $query->set('category__not_in', $disabled_categories);
-        }
-    }
-});
-
-/* Filtra categorias desabilitadas para que não sejam exibidas, exceto em telas específicas do admin. */
-add_filter('get_terms', 'filter_disabled_categories', 10, 3);
-function filter_disabled_categories($terms, $taxonomies, $args) {
-    if (is_array($terms) && in_array('category', (array)$taxonomies)) {
-        foreach ($terms as $key => $term) {
-            if (is_object($term) && isset($term->term_id)) {
-                $is_disabled = get_term_meta($term->term_id, 'disable_category', true);
-
-                if ($is_disabled && !(is_admin() && isset($_GET['taxonomy']) && $_GET['taxonomy'] === 'category' && strpos($_SERVER['REQUEST_URI'], 'edit-tags.php') !== false)) {
-                    unset($terms[$key]);
-                }
-            }
-        }
-    }
-    return $terms;
+	$disabled_categories = disable_categories_get_disabled_ids();
+	if ( ! empty( $disabled_categories ) ) {
+		$query->set( 'category__not_in', $disabled_categories );
+	}
 }
+add_action( 'pre_get_posts', 'disable_categories_exclude_from_main_query' );
+
+/**
+ * Exclui categorias desabilitadas da API REST, especialmente para o Gutenberg.
+ *
+ * @param WP_REST_Response $response Resposta.
+ * @param WP_Term          $item     Termo.
+ * @param WP_REST_Request  $request  Requisição.
+ * @return WP_REST_Response
+ */
+function disable_categories_exclude_from_rest( $response, $item, $request ) {
+	if ( false !== strpos( $request->get_route(), '/wp/v2/categories' ) ) {
+		if ( get_term_meta( $item->term_id, 'disable_category', true ) ) {
+			return new WP_REST_Response( null, 204 );
+		}
+	}
+	return $response;
+}
+add_filter( 'rest_prepare_category', 'disable_categories_exclude_from_rest', 10, 3 );
+
+/**
+ * Oculta categorias desabilitadas, exceto na tela de gerenciamento de categorias do admin.
+ *
+ * @param array        $terms      Termos.
+ * @param string|array $taxonomies Taxonomias.
+ * @param array        $args       Argumentos.
+ * @return array
+ */
+function disable_categories_filter_terms( $terms, $taxonomies, $args ) {
+	if ( ! is_array( $terms ) || ! in_array( 'category', (array) $taxonomies, true ) ) {
+		return $terms;
+	}
+
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Somente leitura para decidir a exibição.
+	$taxonomy_param = isset( $_GET['taxonomy'] ) ? sanitize_key( wp_unslash( $_GET['taxonomy'] ) ) : '';
+	// phpcs:enable WordPress.Security.NonceVerification.Recommended
+	$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+	$is_cat_list = is_admin() && 'category' === $taxonomy_param && false !== strpos( $request_uri, 'edit-tags.php' );
+
+	if ( $is_cat_list ) {
+		return $terms;
+	}
+
+	foreach ( $terms as $key => $term ) {
+		if ( is_object( $term ) && isset( $term->term_id ) && get_term_meta( $term->term_id, 'disable_category', true ) ) {
+			unset( $terms[ $key ] );
+		}
+	}
+	return $terms;
+}
+add_filter( 'get_terms', 'disable_categories_filter_terms', 10, 3 );
